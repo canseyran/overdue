@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "canseyran.overdue",
   "name": "Overdue",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "author": "canseyran",
   "license": "MIT",
   "description": "Tasks that nag you until they're done. Summon quick add from anywhere and type the task the way you'd say it, like \"pay rent friday 9am monthly #home !1\". A live preview shows the date, repeat, tags and priority before you save. When a task falls due, a notification with Complete and Snooze keeps coming back until you act, and a daily review catches the tasks with no due date. Lives in your bar, works by keyboard or mouse, respects quiet hours, follows your theme, and keeps everything local.",
@@ -80,6 +80,13 @@
         "defaultValue": ""
       },
       {
+        "key": "language",
+        "type": "enum",
+        "label": "Date language (dates in quick add, the Due box and reschedule)",
+        "options": ["en", "de"],
+        "defaultValue": "en"
+      },
+      {
         "key": "defaultHour",
         "type": "integer",
         "label": "Default time for dates without a time (hour)",
@@ -143,6 +150,15 @@
         "label": "End of week (friday, or the week's last day)",
         "options": ["friday", "last"],
         "defaultValue": "friday"
+      },
+      {
+        "key": "laterHours",
+        "type": "integer",
+        "label": "Hours for \"later\"",
+        "min": 1,
+        "max": 12,
+        "step": 1,
+        "defaultValue": 2
       },
       {
         "key": "groupTasks",

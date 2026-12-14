@@ -9,7 +9,7 @@ import "Model.js" as Model
 import "Parser.js" as Parser
 
 // The task panel that grows out of the bar icon, built like Omarchy's own
-// panels (the Agents panel in particular): a hero with tinted square buttons,
+// panels (the Agents panel in particular): a hero with grey square buttons,
 // tinted tiles for the three lists, rows that light up under the cursor.
 //
 // Everything works with the mouse alone, and everything has a key. Every
@@ -93,6 +93,8 @@ Panel {
   property string originalDue: ""
 
   function t(key) { return strings ? strings.t(key) : key }
+  // Sample input in the date language (placeholders show what to type).
+  function sample(key) { return service ? service.sample(key) : "" }
   function tn(key, count) { return root.service ? root.service.plural(key, count) : String(count) }
   // "Edit (e)": a control's name with its key, for tooltips.
   function withKey(label, key) { return t("hint.withKey").arg(label).arg(key) }
@@ -208,10 +210,10 @@ Panel {
     var content = panel.loadedContent
     if (!content) return
     // Due first: filling the Task box runs the auto-fill, which needs it.
-    root.originalDue = task ? Parser.duePhrase(task, new Date()) : ""
+    root.originalDue = task ? Parser.duePhrase(task, new Date(), service ? service.parserOptions() : null) : ""
     root.dueManual = false
     setDue(root.originalDue)
-    content.titleField.text = task ? Parser.titlePhrase(task) : ""
+    content.titleField.text = task ? Parser.titlePhrase(task, service ? service.parserOptions() : null) : ""
     content.descField.text = task ? (task.description || "") : ""
     Qt.callLater(function() {
       var loaded = panel.loadedContent
@@ -233,7 +235,7 @@ Panel {
   function autoFillDue(titleText) {
     if (!service || !root.formOpen || root.dueManual) return
     var parsed = Parser.parse(titleText, new Date(), service.parserOptions())
-    setDue(parsed.dueAt !== null ? Parser.duePhrase({ dueAt: parsed.dueAt, recur: parsed.recur }, new Date()) : root.originalDue)
+    setDue(parsed.dueAt !== null ? Parser.duePhrase({ dueAt: parsed.dueAt, recur: parsed.recur }, new Date(), service.parserOptions()) : root.originalDue)
   }
 
   function saveForm() {
@@ -535,7 +537,6 @@ Panel {
               HeroButton {
                 visible: !root.settingsOpen
                 glyph: String.fromCodePoint(root.snoozed ? 0xF040A : 0xF03E4) // play / pause
-                active: root.snoozed
                 tooltip: root.snoozed ? root.withKey(root.t("snooze.resume"), "s")
                   : root.withKey(root.t("snooze.for").arg(Model.shortDuration(root.appSettings.snoozeMin)), "s")
                 onClicked: root.toggleSnooze()
@@ -617,7 +618,7 @@ Panel {
               id: titleField
               Layout.fillWidth: true
               foreground: root.formError === "title" ? root.urgent : root.foreground
-              placeholderText: root.mode === "add" ? root.t("panel.addPlaceholder") : root.t("form.taskPlaceholder")
+              placeholderText: root.mode === "add" ? root.sample("add") : root.t("form.taskPlaceholder")
               onTextChanged: {
                 if (root.formError === "title") root.formError = ""
                 root.autoFillDue(text)
@@ -631,7 +632,7 @@ Panel {
               id: dueField
               Layout.fillWidth: true
               foreground: root.formError === "due" ? root.urgent : root.foreground
-              placeholderText: root.t("form.duePlaceholder")
+              placeholderText: root.sample("due")
               onTextChanged: {
                 if (root.formError === "due") root.formError = ""
                 if (!root.settingDue) root.dueManual = true
@@ -723,7 +724,7 @@ Panel {
               id: inputField
               width: parent.width
               foreground: root.inputError ? root.urgent : root.foreground
-              placeholderText: root.mode === "reschedule" ? root.t("panel.reschedulePlaceholder") : root.t("panel.searchPlaceholder")
+              placeholderText: root.mode === "reschedule" ? root.sample("reschedule") : root.t("panel.searchPlaceholder")
               onTextChanged: {
                 root.inputText = text
                 root.inputError = false
@@ -744,7 +745,7 @@ Panel {
               // Only when a reschedule was not understood.
               text: !root.inputError ? ""
                 : root.service && root.service.problem !== "" ? root.t("form.saveFailed")
-                : root.t("panel.notUnderstood")
+                : root.t("panel.notUnderstood").arg(root.sample("examples"))
               color: root.inputError ? root.urgent : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
@@ -859,18 +860,19 @@ Panel {
 
   // --------------------------------------------------------------- parts
 
-  // The tinted square in the hero's corner (as in the Agents panel).
+  // The square in the hero's corner, as Omarchy's own HeroButton (qs.Ui,
+  // Omarchy 4.6): grey until hovered, then outlined and lit in the accent.
+  // Kept as a local copy so the panel still loads on Omarchy 4.5.
   component HeroButton: Rectangle {
     id: heroButton
     signal clicked()
     property string glyph: ""
     property string tooltip: ""
-    property bool active: false
     readonly property bool hot: heroMouse.containsMouse
     implicitWidth: Style.space(34)
     implicitHeight: implicitWidth
     radius: Style.cornerRadius
-    color: root.alpha(root.accent, hot || active ? 0.3 : 0.12)
+    color: root.alpha(root.dim, 0.12)
     border.width: hot ? Math.max(1, Style.hoverBorderWidth) : 0
     border.color: root.accent
 
@@ -878,7 +880,7 @@ Panel {
       anchors.centerIn: parent
       textFormat: Text.PlainText
       text: heroButton.glyph
-      color: root.accent
+      color: heroButton.hot ? root.accent : root.dim
       font.family: root.fontFamily
       font.pixelSize: Style.font.heading
     }

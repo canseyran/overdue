@@ -1,12 +1,19 @@
 .pragma library
+.import "languages/en.js" as English
+.import "languages/de.js" as German
 
-// Natural-language task parser for Overdue. Pure JavaScript with no imports,
-// so the shell loads it as a QML library and the tests load it under Node or
-// Bun (tests/load.js strips the pragma line).
+// Natural-language task parser for Overdue. Pure JavaScript with no QML
+// dependency, so the shell loads it as a QML library and the tests load it
+// under Node or Bun (tests/load.js strips the pragma and follows .import).
 //
 //   parse("call mom tomorrow 3pm #family !1", new Date())
 //   -> { title: "call mom", dueAt: <ms>, hasTime: true, recur: null,
 //        tags: ["family"], priority: 1, matched: [...] }
+//
+// The parser knows no words itself: every word of a language lives in
+// languages/<code>.js, picked with the "language" option. Adding a language
+// is a new file there and one line in LANGUAGES below (README, "Adding a
+// language").
 //
 // The phrase is read word by word. At each word every matcher is tried; one
 // that recognises a date, time, offset or recurrence consumes its words, and
@@ -14,51 +21,18 @@
 // offset, recurrence) is filled once: a second "tomorrow" stays in the title.
 // Words wrapped in double quotes are never parsed ("read \"Monday\" book").
 
+// Every language the parser reads, by its code (the "language" setting).
+var LANGUAGES = {
+  en: English.LANGUAGE,
+  de: German.LANGUAGE
+}
+
 var MINUTE_MS = 60000
 var HOUR_MS = 3600000
 var DAY_MS = 86400000
 
-var WEEKDAYS = {
-  sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6
-}
-
-// Short weekday names collide with ordinary words ("sun", "wed"), so they only
-// count after on / this / next / every.
-var WEEKDAY_ABBR = {
-  sun: 0, mon: 1, tue: 2, tues: 2, wed: 3, thu: 4, thur: 4, thurs: 4, fri: 5, sat: 6
-}
-
-var MONTHS = {
-  jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2, apr: 3, april: 3,
-  may: 4, jun: 5, june: 5, jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8,
-  september: 8, oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11
-}
-
-var NUMBER_WORDS = {
-  a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
-  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20,
-  thirty: 30, fourty: 40, forty: 40, fifty: 50
-}
-
-var UNITS = {
-  m: "minute", min: "minute", mins: "minute", minute: "minute", minutes: "minute",
-  h: "hour", hr: "hour", hrs: "hour", hour: "hour", hours: "hour",
-  d: "day", day: "day", days: "day",
-  w: "week", wk: "week", wks: "week", week: "week", weeks: "week",
-  mo: "month", month: "month", months: "month",
-  y: "year", yr: "year", yrs: "year", year: "year", years: "year"
-}
-
-// For writing a task back as words (the edit form's boxes).
-var WEEKDAY_NAMES = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-var MONTH_ABBR = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-var UNIT_WORDS = { day: ["day", "days"], week: ["week", "weeks"], month: ["month", "months"], year: ["year", "years"] }
-
-var DAY_PARTS = { morning: "morning", afternoon: "afternoon", evening: "evening", night: "night" }
-
-var PREPOSITIONS = { on: true, at: true, by: true, due: true }
-
 var DEFAULTS = {
+  language: "en",
   morningHour: 9,
   afternoonHour: 14,
   eveningHour: 18,
@@ -71,7 +45,9 @@ var DEFAULTS = {
   // "monday" or "sunday".
   weekStart: "monday",
   // What "end of week" means: "friday", or "last" (the week's last day).
-  endOfWeek: "friday"
+  endOfWeek: "friday",
+  // "call anna later": this many hours from now, within the day (see resolve).
+  laterHours: 2
 }
 
 function options(opts) {
@@ -81,8 +57,76 @@ function options(opts) {
   return out
 }
 
-// ------------------------------------------------------------ date helpers
+// ------------------------------------------------------------ languages
+//
+// A language file is plain data. It is compiled once: every word and phrase
+// folded and split into words, every table keyed by folded words.
 
+var compiledLanguages = {}
+
+var PHRASE_KEYS = ["prepositions", "at", "in", "inMonth", "next", "this", "on", "every", "other", "of",
+  "the", "monthDayLead", "thisDayPart", "inDayPart", "today", "tonight", "tomorrow", "dayAfterTomorrow",
+  "endOfDay", "laterToday", "later", "nextWeek", "nextMonth", "nextYear", "thisWeekend", "nextWeekend",
+  "endOfWeek", "endOfMonth", "endOfYear", "noon", "noonAfter", "midnight", "halfHour", "daily", "weekly",
+  "monthly", "yearly", "weekdaysRepeat", "none"]
+var TABLE_KEYS = ["weekdays", "weekdayAbbr", "weekdayRepeats", "months", "monthsFull", "numbers", "units", "dayParts"]
+
+function languageFor(code) {
+  var key = LANGUAGES[code] ? code : "en"
+  if (compiledLanguages[key]) return compiledLanguages[key]
+  var source = LANGUAGES[key]
+  var foldWord = typeof source.fold === "function" ? source.fold : function(word) { return word }
+  var lang = { code: key, source: source, fold: foldWord }
+  PHRASE_KEYS.forEach(function(name) {
+    lang[name] = (source[name] || []).map(function(phrase) {
+      return String(phrase).toLowerCase().split(/\s+/).map(foldWord)
+    })
+  })
+  TABLE_KEYS.forEach(function(name) {
+    var table = {}
+    var given = source[name] || {}
+    for (var word in given) table[foldWord(word.toLowerCase())] = given[word]
+    lang[name] = table
+  })
+  lang.weekdayPlural = source.weekdayPlural || null
+  lang.weekdayEnding = source.weekdayEnding || null
+  lang.meridiem = source.meridiem === true
+  lang.clockWord = source.clockWord ? foldWord(source.clockWord) : null
+  lang.ordinal = source.ordinal || null
+  lang.fuzzyTomorrow = source.fuzzyTomorrow ? foldWord(source.fuzzyTomorrow) : null
+  // "after noon" -> afternoon: each variant as words, and what it stands for.
+  lang.variants = []
+  var variants = source.variants || {}
+  for (var written in variants)
+    lang.variants.push({ words: written.toLowerCase().split(/\s+/).map(foldWord), word: foldWord(String(variants[written]).toLowerCase()) })
+  // Long words whose slips are forgiven ("aftrenoon", "nachmitag").
+  lang.forgiving = Object.keys(lang.dayParts).concat(Object.keys(lang.monthsFull)).filter(function(word) { return word.length >= 8 })
+  compiledLanguages[key] = lang
+  return lang
+}
+
+// The codes and names of every language, for settings and tests.
+function languages() {
+  return Object.keys(LANGUAGES).map(function(code) { return { code: code, name: LANGUAGES[code].name } })
+}
+
+// Sample input in the chosen language ("quickAdd", "add", "due",
+// "reschedule", "examples"), for placeholders and hints.
+function sample(key, opts) {
+  var lang = languageFor(options(opts).language)
+  return (lang.source.samples && lang.source.samples[key]) || LANGUAGES.en.samples[key] || ""
+}
+
+// Whether a reschedule line asks to remove the date: "none" in any
+// language, or the language's own words.
+function isNone(text, opts) {
+  var lang = languageFor(options(opts).language)
+  var tokens = tokenize(text, lang)
+  if (tokens.length === 1 && tokens[0].word === "none") return true
+  return tokens.length > 0 && phraseLen(tokens, 0, lang.none) === tokens.length
+}
+
+// ------------------------------------------------------------ date helpers
 function startOfDay(date) {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate())
 }
@@ -126,13 +170,48 @@ function weekStartOf(date, first) {
   return addDays(day, -((day.getDay() - first + 7) % 7))
 }
 
+
 // --------------------------------------------------------------- tokenizing
 
 function normalize(raw) {
   return String(raw).toLowerCase().replace(/[,;!?]+$/, "").replace(/\.$/, "")
 }
 
-function tokenize(input) {
+// Variants and slips: "after noon" becomes one word "afternoon" (its raw
+// text kept for the title), "aftrenoon" reads as "afternoon".
+function readVariants(tokens, lang) {
+  var out = []
+  for (var i = 0; i < tokens.length; i++) {
+    var token = tokens[i]
+    var merged = null
+    for (var v = 0; v < lang.variants.length && !merged; v++) {
+      var variant = lang.variants[v]
+      if (phraseLen(tokens, i, [variant.words]) !== variant.words.length) continue
+      merged = { raw: tokens.slice(i, i + variant.words.length).map(function(t) { return t.raw }).join(" "),
+                 lower: variant.word, word: variant.word, protect: false, used: false, span: variant.words.length }
+    }
+    if (merged) { out.push(merged); i += merged.span - 1; continue }
+    if (!token.protect && token.word.length >= 7 && !isKnownWord(lang, token.word)) {
+      for (var f = 0; f < lang.forgiving.length; f++) {
+        var target = lang.forgiving[f]
+        var budget = target.length >= 10 ? 2 : 1
+        if (target.charAt(0) === token.word.charAt(0) && editDistance(token.word, target, budget) <= budget) {
+          token.word = target
+          break
+        }
+      }
+    }
+    out.push(token)
+  }
+  return out
+}
+
+function isKnownWord(lang, word) {
+  return lang.dayParts[word] !== undefined || lang.monthsFull[word] !== undefined || lang.months[word] !== undefined
+    || lang.weekdays[word] !== undefined || lang.weekdayRepeats[word] !== undefined || lang.units[word] !== undefined
+}
+
+function tokenize(input, lang) {
   var raw = String(input || "").trim().split(/\s+/).filter(function(word) { return word.length > 0 })
   var tokens = []
   var quoted = false
@@ -145,23 +224,55 @@ function tokenize(input) {
     var text = word
     if (startsQuote) text = text.slice(1)
     if (endsQuote) { text = text.slice(0, -1); quoted = false }
-    tokens.push({ raw: text, lower: String(word).toLowerCase(), word: normalize(word), protect: protect, used: false })
+    tokens.push({ raw: text, lower: lang.fold(String(word).toLowerCase()), word: lang.fold(normalize(word)), protect: protect, used: false })
   }
-  return tokens
+  return readVariants(tokens, lang)
 }
 
-function numberOf(word) {
-  if (/^\d+$/.test(word)) return parseInt(word, 10)
-  if (NUMBER_WORDS[word] !== undefined) return NUMBER_WORDS[word]
+function wordAt(tokens, i) {
+  var token = tokens[i]
+  return token && !token.protect ? token.word : null
+}
+
+function lowerAt(tokens, i) {
+  var token = tokens[i]
+  return token && !token.protect ? token.lower : null
+}
+
+// The length of the longest phrase of `phrases` (lists of folded words) that
+// starts at token i, or 0. The language's long word for "tomorrow" also
+// matches its slips ("day after tommorow").
+function phraseLen(tokens, i, phrases, lang) {
+  var best = 0
+  for (var p = 0; p < (phrases || []).length; p++) {
+    var phrase = phrases[p]
+    if (phrase.length <= best) continue
+    var fits = true
+    for (var k = 0; k < phrase.length && fits; k++) {
+      var word = wordAt(tokens, i + k)
+      if (word === phrase[k]) continue
+      fits = !!(lang && lang.fuzzyTomorrow && phrase[k] === lang.fuzzyTomorrow && isTomorrow(lang, word))
+    }
+    if (fits) best = phrase.length
+  }
+  return best
+}
+
+function numberOf(lang, word) {
+  if (/^\d+$/.test(word || "")) return parseInt(word, 10)
+  if (word && lang.numbers[word] !== undefined) return lang.numbers[word]
   return null
 }
 
-function weekdayOf(word, allowAbbr) {
-  var wordAt = String(word || "").replace(/s$/, "") // "mondays" in "every mondays"
-  if (WEEKDAYS[word] !== undefined) return WEEKDAYS[word]
-  if (WEEKDAYS[wordAt] !== undefined) return WEEKDAYS[wordAt]
-  if (allowAbbr && WEEKDAY_ABBR[word] !== undefined) return WEEKDAY_ABBR[word]
-  return fuzzyWeekday(word)
+function weekdayOf(lang, word, allowAbbr) {
+  if (!word) return null
+  if (lang.weekdays[word] !== undefined) return lang.weekdays[word]
+  if (lang.weekdayPlural) {
+    var single = word.replace(lang.weekdayPlural, "") // "mondays" in "every mondays"
+    if (lang.weekdays[single] !== undefined) return lang.weekdays[single]
+  }
+  if (allowAbbr && lang.weekdayAbbr[word] !== undefined) return lang.weekdayAbbr[word]
+  return fuzzyWeekday(lang, word)
 }
 
 // ------------------------------------------------------------------ typos
@@ -195,56 +306,65 @@ function editDistance(source, target, max) {
   return lastRow[target.length]
 }
 
-function isTomorrow(word) {
+function isTomorrow(lang, word) {
   if (!word) return false
-  if (word === "tomorrow" || word === "tmr" || word === "tmrw") return true
-  return word.length >= 6 && word.charAt(0) === "t" && editDistance(word, "tomorrow", 2) <= 2
+  for (var i = 0; i < lang.tomorrow.length; i++) if (lang.tomorrow[i].length === 1 && lang.tomorrow[i][0] === word) return true
+  var target = lang.fuzzyTomorrow
+  if (!target) return false
+  return word.length >= 6 && word.charAt(0) === target.charAt(0) && editDistance(word, target, 2) <= 2
 }
 
 // One slip in a full weekday name. It must start with the right letter and
-// keep a "-day" ending ("day", or the slips "dya" / "dy"), so "sundae" and a
-// plural "thursdays" in a title stay words.
-function fuzzyWeekday(word) {
-  if (!word || word.length < 5) return null
-  if (!/(day|dya|dy)$/.test(word)) return null
-  for (var name in WEEKDAYS) {
-    if (name.charAt(0) === word.charAt(0) && editDistance(word, name, 1) <= 1) return WEEKDAYS[name]
+// keep the language's ending (English "-day", or the slips "dya" / "dy"), so
+// "sundae" and a plural "thursdays" in a title stay words.
+function fuzzyWeekday(lang, word) {
+  if (!word || word.length < 5 || !lang.weekdayEnding) return null
+  if (!lang.weekdayEnding.test(word)) return null
+  for (var name in lang.weekdays) {
+    if (name.charAt(0) === word.charAt(0) && editDistance(word, name, 1) <= 1) return lang.weekdays[name]
   }
   return null
 }
 
 function dayNumber(word) {
-  var match = /^(\d{1,2})(st|nd|rd|th)?$/.exec(word)
+  var match = /^(\d{1,2})(st|nd|rd|th)?$/.exec(word || "")
   if (!match) return null
   var day = parseInt(match[1], 10)
   return day >= 1 && day <= 31 ? day : null
 }
 
 function yearNumber(word) {
-  return /^\d{4}$/.test(word) ? parseInt(word, 10) : null
+  return /^\d{4}$/.test(word || "") ? parseInt(word, 10) : null
 }
 
-// "3pm", "3:30pm", "15:00", "3.30pm", "9am". Returns {h, m} or null.
-function clockTime(word, next) {
+// "3pm", "3:30pm", "15:00", "3.30pm", "9am"; with a meridiem word "3 pm";
+// with a clock word "15 uhr", "17.30 uhr". Returns {hour, minute, len,
+// plain} or null; plain: written without am / pm (so "at 5:30" may read as
+// the afternoon).
+function clockTime(lang, word, next) {
+  if (!word) return null
   var match = /^(\d{1,2})(?:[:.](\d{2}))?(am|pm|a|p)$/.exec(word)
   if (match) return twelveHour(parseInt(match[1], 10), match[2] ? parseInt(match[2], 10) : 0, match[3])
-  match = /^(\d{1,2}):(\d{2})$/.exec(word)
+  var meridiemNext = lang.meridiem && next && /^(am|pm|a\.m|p\.m)$/.test(next)
+  var clockNext = !!(lang.clockWord && next === lang.clockWord)
+  match = /^(\d{1,2}):(\d{2})$/.exec(word) || (clockNext ? /^(\d{1,2})\.(\d{2})$/.exec(word) : null)
   if (match) {
     var hour = parseInt(match[1], 10)
     var minute = parseInt(match[2], 10)
-    if (next && /^(am|pm|a\.m|p\.m)$/.test(next)) {
+    if (meridiemNext) {
       var time = twelveHour(hour, minute, next.charAt(0))
       if (time) time.len = 2
       return time
     }
-    return hour <= 23 && minute <= 59 ? { hour: hour, minute: minute, len: 1 } : null
+    return hour <= 23 && minute <= 59 ? { hour: hour, minute: minute, len: clockNext ? 2 : 1, plain: true } : null
   }
   match = /^(\d{1,2})$/.exec(word)
-  if (match && next && /^(am|pm|a\.m|p\.m)$/.test(next)) {
+  if (match && meridiemNext) {
     var bareTime = twelveHour(parseInt(match[1], 10), 0, next.charAt(0))
     if (bareTime) bareTime.len = 2
     return bareTime
   }
+  if (match && clockNext && parseInt(match[1], 10) <= 23) return { hour: parseInt(match[1], 10), minute: 0, len: 2, plain: true }
   return null
 }
 
@@ -255,22 +375,16 @@ function twelveHour(hour12, minute, suffix) {
   return { hour: hour24, minute: minute, len: 1 }
 }
 
+// "at 5", "at 5:30": 1 to 6 read as the afternoon unless turned off.
+function afternoonHour(state, hour) {
+  return state.opts.bareHoursPm !== false && hour >= 1 && hour <= 6 ? hour + 12 : hour
+}
+
 // ----------------------------------------------------------------- matchers
 //
 // Each matcher looks at tokens from index i and returns
-// { len, apply(state) } when it recognises a phrase, or null. `apply` returns
-// false when the slot it fills is already taken, leaving the words in the
-// title.
-
-function wordAt(tokens, i) {
-  var token = tokens[i]
-  return token && !token.protect ? token.word : null
-}
-
-function lowerAt(tokens, i) {
-  var token = tokens[i]
-  return token && !token.protect ? token.lower : null
-}
+// { len, slot, value } when it recognises a phrase, or null. A slot already
+// taken leaves the words in the title. `state.lang` is the compiled language.
 
 function setSlot(state, slot, value) {
   if (state[slot]) return false
@@ -278,143 +392,177 @@ function setSlot(state, slot, value) {
   return true
 }
 
-function matchRecurrence(tokens, i) {
+function matchRecurrence(tokens, i, state) {
+  var lang = state.lang
   var first = wordAt(tokens, i)
   if (first === null) return null
+  var len
+  if ((len = phraseLen(tokens, i, lang.weekdaysRepeat))) return { len: len, slot: "recur", value: { unit: "weekday", every: 1 } }
+  if ((len = phraseLen(tokens, i, lang.daily))) return { len: len, slot: "recur", value: { unit: "day", every: 1 } }
+  if ((len = phraseLen(tokens, i, lang.weekly))) return { len: len, slot: "recur", value: { unit: "week", every: 1 } }
+  if ((len = phraseLen(tokens, i, lang.monthly))) return { len: len, slot: "recur", value: { unit: "month", every: 1 } }
+  if ((len = phraseLen(tokens, i, lang.yearly))) return { len: len, slot: "recur", value: { unit: "year", every: 1 } }
+  if (lang.weekdayRepeats[first] !== undefined)
+    return { len: 1, slot: "recur", value: { unit: "week", every: 1, weekday: lang.weekdayRepeats[first] } }
 
-  if (first === "daily") return { len: 1, slot: "recur", value: { unit: "day", every: 1 } }
-  if (first === "weekly") return { len: 1, slot: "recur", value: { unit: "week", every: 1 } }
-  if (first === "monthly") return { len: 1, slot: "recur", value: { unit: "month", every: 1 } }
-  if (first === "yearly" || first === "annually") return { len: 1, slot: "recur", value: { unit: "year", every: 1 } }
-  if (first === "weekdays" || first === "workdays") return { len: 1, slot: "recur", value: { unit: "weekday", every: 1 } }
-  if (first === "on" && (wordAt(tokens, i + 1) === "weekdays" || wordAt(tokens, i + 1) === "workdays"))
-    return { len: 2, slot: "recur", value: { unit: "weekday", every: 1 } }
-
-  if (first !== "every" && first !== "each") return null
-  var second = wordAt(tokens, i + 1)
+  var lead = phraseLen(tokens, i, lang.every)
+  if (!lead) return null
+  var at = i + lead
+  var second = wordAt(tokens, at)
   if (second === null) return null
 
-  if (second === "weekday" || second === "weekdays" || second === "workday" || second === "workdays")
-    return { len: 2, slot: "recur", value: { unit: "weekday", every: 1 } }
+  var weekday = weekdayOf(lang, second, true)
+  if (weekday !== null) return { len: lead + 1, slot: "recur", value: { unit: "week", every: 1, weekday: weekday } }
 
-  var weekday = weekdayOf(second, true)
-  if (weekday !== null) return { len: 2, slot: "recur", value: { unit: "week", every: 1, weekday: weekday } }
-
-  if (DAY_PARTS[second]) return { len: 2, slot: "recur", value: { unit: "day", every: 1 }, dayPart: DAY_PARTS[second] }
+  if (lang.dayParts[second]) return { len: lead + 1, slot: "recur", value: { unit: "day", every: 1 }, dayPart: lang.dayParts[second] }
 
   var every = 1
-  var len = 2
-  var unitWord = second
-  if (second === "other") {
+  var unitAt = at
+  var other = phraseLen(tokens, at, lang.other)
+  if (other) {
     every = 2
-    unitWord = wordAt(tokens, i + 2)
-    len = 3
+    unitAt = at + other
   } else {
-    var count = numberOf(second)
+    var count = numberOf(lang, second)
     if (count !== null) {
       if (count < 1) return null
       every = count
-      unitWord = wordAt(tokens, i + 2)
-      len = 3
+      unitAt = at + 1
     }
   }
-  var unit = UNITS[unitWord]
+  var unit = lang.units[wordAt(tokens, unitAt)]
   // Minute and hour repeats are not tasks; that is what nagging is for.
   if (!unit || unit === "minute" || unit === "hour") return null
-  return { len: len, slot: "recur", value: { unit: unit, every: every } }
+  return { len: unitAt - i + 1, slot: "recur", value: { unit: unit, every: every } }
 }
 
-function matchOffset(tokens, i) {
-  if (wordAt(tokens, i) !== "in") return null
-  var second = wordAt(tokens, i + 1)
+// "20m", "2h", "3d", "1w": after "in", after "+", or as the whole line.
+var COMPACT_OFFSET = /^(\d+)(m|min|mins|h|hr|hrs|d|w|wk)$/
+var COMPACT_UNITS = { m: "minute", min: "minute", mins: "minute", h: "hour", hr: "hour", hrs: "hour", d: "day", w: "week", wk: "week" }
+
+function compactOffset(word) {
+  var compact = COMPACT_OFFSET.exec(word || "")
+  return compact ? { count: parseInt(compact[1], 10), unit: COMPACT_UNITS[compact[2]] } : null
+}
+
+function matchOffset(tokens, i, state) {
+  var lang = state.lang
+  // "+2h", "+1d": a plus never starts an ordinary word.
+  var plus = /^\+(.+)$/.exec(wordAt(tokens, i) || "")
+  if (plus && compactOffset(plus[1])) return { len: 1, slot: "offset", value: compactOffset(plus[1]) }
+
+  var lead = phraseLen(tokens, i, lang.in)
+  if (!lead) return null
+  var at = i + lead
+  var second = wordAt(tokens, at)
   if (second === null) return null
 
-  // "in 20m", "in 2h", "in 3d", "in 1w"
-  var compact = /^(\d+)(m|min|mins|h|hr|hrs|d|wordAt)$/.exec(second)
-  if (compact) return { len: 2, slot: "offset", value: { count: parseInt(compact[1], 10), unit: UNITS[compact[2]] } }
+  if (compactOffset(second)) return { len: lead + 1, slot: "offset", value: compactOffset(second) }
 
   // "in half an hour"
-  if (second === "half" && wordAt(tokens, i + 2) === "an" && wordAt(tokens, i + 3) === "hour")
-    return { len: 4, slot: "offset", value: { count: 30, unit: "minute" } }
+  var half = phraseLen(tokens, at, lang.halfHour)
+  if (half) return { len: lead + half, slot: "offset", value: { count: 30, unit: "minute" } }
 
-  var count = numberOf(second)
+  var count = numberOf(lang, second)
   if (count === null) return null
-  var unit = UNITS[wordAt(tokens, i + 2)]
+  var unit = lang.units[wordAt(tokens, at + 1)]
   if (!unit) return null
-  return { len: 3, slot: "offset", value: { count: count, unit: unit } }
+  return { len: lead + 2, slot: "offset", value: { count: count, unit: unit } }
 }
 
-function matchRelativeDay(tokens, i) {
-  var first = wordAt(tokens, i)
-  if (first === null) return null
-  if (first === "today") return { len: 1, slot: "date", value: { kind: "rel", days: 0 } }
-  if (first === "tonight") return { len: 1, slot: "date", value: { kind: "rel", days: 0 }, dayPart: "night" }
-  if (isTomorrow(first))
-    return { len: 1, slot: "date", value: { kind: "rel", days: 1 } }
-  var start = first === "the" ? 1 : 0
-  if (wordAt(tokens, i + start) === "day" && wordAt(tokens, i + start + 1) === "after" && isTomorrow(wordAt(tokens, i + start + 2)))
-    return { len: start + 3, slot: "date", value: { kind: "rel", days: 2 } }
+function matchRelativeDay(tokens, i, state) {
+  var lang = state.lang
+  if (wordAt(tokens, i) === null) return null
+  var len
+  // End of day: the evening hour, today.
+  if ((len = phraseLen(tokens, i, lang.endOfDay)))
+    return { len: len, slot: "date", value: { kind: "rel", days: 0 }, dayPart: "evening", today: true }
+  // "later today": laterHours from now, never past midnight.
+  if ((len = phraseLen(tokens, i, lang.laterToday))) return { len: len, slot: "offset", value: { later: "today" } }
+  // "call anna later": laterHours from now, within the day. Only as the
+  // line's last word (tags may follow), so "later this week" or "talk later
+  // about it" keep their words.
+  if ((len = phraseLen(tokens, i, lang.later)) && lastWord(tokens, i + len - 1)) return { len: len, slot: "offset", value: { later: "day" } }
+  // "this afternoon" is today's, even once it has begun (see resolve).
+  len = phraseLen(tokens, i, lang.thisDayPart)
+  if (len && lang.dayParts[wordAt(tokens, i + len)])
+    return { len: len + 1, slot: "dayPart", value: lang.dayParts[wordAt(tokens, i + len)], today: true }
+  if ((len = phraseLen(tokens, i, lang.tonight))) return { len: len, slot: "date", value: { kind: "rel", days: 0 }, dayPart: "night" }
+  if ((len = phraseLen(tokens, i, lang.dayAfterTomorrow, lang))) return { len: len, slot: "date", value: { kind: "rel", days: 2 } }
+  if ((len = phraseLen(tokens, i, lang.today))) return { len: len, slot: "date", value: { kind: "rel", days: 0 } }
+  if (isTomorrow(lang, wordAt(tokens, i))) return { len: 1, slot: "date", value: { kind: "rel", days: 1 } }
+  if ((len = phraseLen(tokens, i, lang.tomorrow))) return { len: len, slot: "date", value: { kind: "rel", days: 1 } }
   return null
 }
-
-var MONTH_FULL = {
-  january: 0, february: 1, march: 2, april: 3, may: 4, june: 5, july: 6,
-  august: 7, september: 8, october: 9, november: 10, december: 11
-}
-var PERIODS = { week: "week", month: "month", year: "year" }
 
 // Periods: "next year", "next march" / "in march" (the 1st), "end of (the)
-// week|month|year" and eow / eom / eoy, "the weekend" (after on / at).
-// Month names alone stay words ("march madness").
-function matchPeriod(tokens, i) {
-  var first = wordAt(tokens, i)
-  if (first === null) return null
-  var second = wordAt(tokens, i + 1)
+// week|month|year", weekends, next week and month. Month names alone stay
+// words ("march madness").
+function matchPeriod(tokens, i, state) {
+  var lang = state.lang
+  if (wordAt(tokens, i) === null) return null
+  var len
+  if ((len = phraseLen(tokens, i, lang.nextYear))) return { len: len, slot: "date", value: { kind: "nextyear" } }
+  if ((len = phraseLen(tokens, i, lang.nextWeek))) return { len: len, slot: "date", value: { kind: "nextweek" } }
+  if ((len = phraseLen(tokens, i, lang.nextMonth))) return { len: len, slot: "date", value: { kind: "nextmonth" } }
+  if ((len = phraseLen(tokens, i, lang.nextWeekend))) return { len: len, slot: "date", value: { kind: "weekend", next: true } }
+  if ((len = phraseLen(tokens, i, lang.thisWeekend))) return { len: len, slot: "date", value: { kind: "weekend", next: false } }
+  if ((len = phraseLen(tokens, i, lang.endOfWeek))) return { len: len, slot: "date", value: { kind: "end", unit: "week" } }
+  if ((len = phraseLen(tokens, i, lang.endOfMonth))) return { len: len, slot: "date", value: { kind: "end", unit: "month" } }
+  if ((len = phraseLen(tokens, i, lang.endOfYear))) return { len: len, slot: "date", value: { kind: "end", unit: "year" } }
 
-  if (first === "next" && second === "year") return { len: 2, slot: "date", value: { kind: "nextyear" } }
-  if ((first === "next" || first === "in") && MONTH_FULL[second] !== undefined)
-    return { len: 2, slot: "date", value: { kind: "monthStart", month: MONTH_FULL[second], next: first === "next" } }
-
-  if (first === "eow") return { len: 1, slot: "date", value: { kind: "end", unit: "week" } }
-  if (first === "eom") return { len: 1, slot: "date", value: { kind: "end", unit: "month" } }
-  if (first === "eoy") return { len: 1, slot: "date", value: { kind: "end", unit: "year" } }
-
-  var lead = first === "the" ? 1 : 0
-  if (wordAt(tokens, i + lead) === "end" && wordAt(tokens, i + lead + 1) === "of") {
-    var unitIndex = i + lead + 2
-    if (wordAt(tokens, unitIndex) === "the") unitIndex += 1
-    var unit = PERIODS[wordAt(tokens, unitIndex)]
-    if (unit) return { len: unitIndex - i + 1, slot: "date", value: { kind: "end", unit: unit } }
-  }
-
-  if (first === "the" && second === "weekend") return { len: 2, slot: "date", value: { kind: "weekend", next: false } }
+  var next = phraseLen(tokens, i, lang.next)
+  var lead = next || phraseLen(tokens, i, lang.inMonth)
+  if (lead && lang.monthsFull[wordAt(tokens, i + lead)] !== undefined)
+    return { len: lead + 1, slot: "date", value: { kind: "monthStart", month: lang.monthsFull[wordAt(tokens, i + lead)], next: !!next } }
   return null
 }
 
-function matchWeekday(tokens, i) {
+function matchWeekday(tokens, i, state, prevUsed) {
+  var lang = state.lang
   var first = wordAt(tokens, i)
   if (first === null) return null
-  var second = wordAt(tokens, i + 1)
 
-  if ((first === "next" || first === "this" || first === "coming") && (second === "weekend"))
-    return { len: 2, slot: "date", value: { kind: "weekend", next: first === "next" } }
-  if (first === "next" && second === "week") return { len: 2, slot: "date", value: { kind: "nextweek" } }
-  if (first === "next" && second === "month") return { len: 2, slot: "date", value: { kind: "nextmonth" } }
-
-  if (first === "next" || first === "this" || first === "coming" || first === "on") {
-    var weekday = weekdayOf(second, true)
-    if (weekday !== null && WEEKDAYS[second] === undefined && WEEKDAY_ABBR[second] === undefined && fuzzyWeekday(second) === null) weekday = null
-    if (weekday !== null) return { len: 2, slot: "date", value: { kind: "weekday", weekday: weekday, next: first === "next" } }
+  var next = phraseLen(tokens, i, lang.next)
+  var lead = next || phraseLen(tokens, i, lang.this) || phraseLen(tokens, i, lang.on)
+  if (lead) {
+    var named = wordAt(tokens, i + lead)
+    var weekday = named === null ? null
+      : lang.weekdays[named] !== undefined ? lang.weekdays[named]
+      : lang.weekdayAbbr[named] !== undefined ? lang.weekdayAbbr[named]
+      : fuzzyWeekday(lang, named)
+    if (weekday !== null) return { len: lead + 1, slot: "date", value: { kind: "weekday", weekday: weekday, next: !!next } }
   }
-  var plain = WEEKDAYS[first] !== undefined ? WEEKDAYS[first] : fuzzyWeekday(first)
+  var plain = lang.weekdays[first] !== undefined ? lang.weekdays[first] : fuzzyWeekday(lang, first)
   if (plain !== null) return { len: 1, slot: "date", value: { kind: "weekday", weekday: plain, next: false } }
+  // "fri 3pm", "3pm fri": a short name next to a time is a day, not a word.
+  if (lang.weekdayAbbr[first] !== undefined && (clockTime(lang, wordAt(tokens, i + 1), wordAt(tokens, i + 2)) || (state.lastSlot === "time" && prevUsed)))
+    return { len: 1, slot: "date", value: { kind: "weekday", weekday: lang.weekdayAbbr[first], next: false } }
   return null
 }
 
-function matchAbsoluteDate(tokens, i) {
+function matchAbsoluteDate(tokens, i, state) {
+  var lang = state.lang
   var first = wordAt(tokens, i)
   var rawFirst = lowerAt(tokens, i)
   if (first === null) return null
+
+  // "the 25th of december": "the" goes with the date.
+  var the = phraseLen(tokens, i, lang.the)
+  if (the && dayNumber(wordAt(tokens, i + the)) !== null) {
+    var afterThe = matchAbsoluteDate(tokens, i + the, state)
+    if (afterThe && afterThe.value.kind === "abs") { afterThe.len += the; return afterThe }
+  }
+
+  // "the 20th", "am 20.": that day of this month, or the next month that has
+  // it. The lead word and the ordinal are both needed, so "20th anniversary"
+  // stays words.
+  var monthLead = phraseLen(tokens, i, lang.monthDayLead)
+  var ordinal = monthLead && lang.ordinal ? lang.ordinal.exec(lowerAt(tokens, i + monthLead) || "") : null
+  if (ordinal && lang.months[wordAt(tokens, i + monthLead + 1)] === undefined && !phraseLen(tokens, i + monthLead + 1, lang.of)) {
+    var dayOfMonth = parseInt(ordinal[1], 10)
+    if (dayOfMonth >= 1 && dayOfMonth <= 31) return { len: monthLead + 1, slot: "date", value: { kind: "monthDay", day: dayOfMonth } }
+  }
 
   // 2026-12-25
   var iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(first)
@@ -428,11 +576,11 @@ function matchAbsoluteDate(tokens, i) {
     return dateResult(1, dottedYear, parseInt(dotted[2], 10) - 1, parseInt(dotted[1], 10), dottedYear !== null)
   }
 
-  // 25 dec, 25th of december, 25 dec 2026
+  // 25 dec, 25th of december, 25 dec 2026, 25. dezember
   var day = dayNumber(first)
   if (day !== null) {
-    var monthAt = wordAt(tokens, i + 1) === "of" ? 2 : 1
-    var month = MONTHS[wordAt(tokens, i + monthAt)]
+    var monthAt = 1 + phraseLen(tokens, i + 1, lang.of)
+    var month = lang.months[wordAt(tokens, i + monthAt)]
     if (month !== undefined) {
       var year = yearNumber(wordAt(tokens, i + monthAt + 1))
       return dateResult(monthAt + 1 + (year !== null ? 1 : 0), year, month, day, year !== null)
@@ -440,7 +588,7 @@ function matchAbsoluteDate(tokens, i) {
   }
 
   // dec 25, december 25th, dec 25 2026
-  var monthFirst = MONTHS[first]
+  var monthFirst = lang.months[first]
   if (monthFirst !== undefined) {
     var monthDay = dayNumber(wordAt(tokens, i + 1))
     if (monthDay !== null) {
@@ -459,42 +607,63 @@ function dateResult(len, year, month, day, yearGiven) {
 }
 
 function matchTime(tokens, i, state, prevUsed) {
+  var lang = state.lang
   var first = wordAt(tokens, i)
   if (first === null) return null
-  var second = wordAt(tokens, i + 1)
-  var third = wordAt(tokens, i + 2)
+  var len
+  var noon = { hour: 12, minute: 0 }
+  var midnight = { hour: 23, minute: 59 }
 
-  if (first === "noon" || first === "midday" || first === "lunchtime") return { len: 1, slot: "time", value: { hour: 12, minute: 0 } }
-  // "lunch" alone is first word ("pack lunch box"); after at or first date it is noon.
-  if (first === "lunch" && prevUsed) return { len: 1, slot: "time", value: { hour: 12, minute: 0 } }
-  if (first === "midnight") return { len: 1, slot: "time", value: { hour: 23, minute: 59 } }
+  if ((len = phraseLen(tokens, i, lang.noon))) return { len: len, slot: "time", value: noon }
+  // "lunch" alone is a word ("pack lunch box"); after "at" or a date it is noon.
+  if (prevUsed && (len = phraseLen(tokens, i, lang.noonAfter))) return { len: len, slot: "time", value: noon }
+  if ((len = phraseLen(tokens, i, lang.midnight))) return { len: len, slot: "time", value: midnight }
 
-  if (first === "at") {
-    if (second === "noon" || second === "midday" || second === "lunch" || second === "lunchtime") return { len: 2, slot: "time", value: { hour: 12, minute: 0 } }
-    if (second === "midnight") return { len: 2, slot: "time", value: { hour: 23, minute: 59 } }
-    var time = clockTime(second, third)
-    if (time) return { len: 1 + time.len, slot: "time", value: { hour: time.hour, minute: time.minute } }
-    // "at 9" / "at 5": first bare hour. 1-6 reads as the afternoon, the way
-    // people say "at 5" for 17:00.
+  var at = phraseLen(tokens, i, lang.at)
+  if (at) {
+    var after = i + at
+    if ((len = phraseLen(tokens, after, lang.noon) || phraseLen(tokens, after, lang.noonAfter))) return { len: at + len, slot: "time", value: noon }
+    if ((len = phraseLen(tokens, after, lang.midnight))) return { len: at + len, slot: "time", value: midnight }
+    var second = wordAt(tokens, after)
+    var time = clockTime(lang, second, wordAt(tokens, after + 1))
+    // "at 5:30" and "um 5 Uhr" read like "at 5": the afternoon.
+    if (time) return { len: at + time.len, slot: "time", value: { hour: time.plain ? afternoonHour(state, time.hour) : time.hour, minute: time.minute } }
     var bare = /^(\d{1,2})$/.exec(second || "")
     if (bare) {
       var hour = parseInt(bare[1], 10)
       if (hour > 23) return null
-      if (state.opts.bareHoursPm !== false && hour >= 1 && hour <= 6) hour += 12
-      return { len: 2, slot: "time", value: { hour: hour, minute: 0 } }
+      return { len: at + 1, slot: "time", value: { hour: afternoonHour(state, hour), minute: 0 } }
     }
     return null
   }
 
-  var clock = clockTime(first, second)
+  var clock = clockTime(lang, first, wordAt(tokens, i + 1))
   if (clock) return { len: clock.len, slot: "time", value: { hour: clock.hour, minute: clock.minute } }
 
-  // Day parts read as first time only next to first date or after "this" / "in the",
-  // so "morning run" stays first title.
-  if ((first === "this") && DAY_PARTS[second]) return { len: 2, slot: "dayPart", value: DAY_PARTS[second] }
-  if (first === "in" && second === "the" && DAY_PARTS[third]) return { len: 3, slot: "dayPart", value: DAY_PARTS[third] }
-  if (DAY_PARTS[first] && prevUsed) return { len: 1, slot: "dayPart", value: DAY_PARTS[first] }
+  // "tmrw 9", "friday 5": a bare hour right after a date, as the line's last
+  // word (tags may follow), reads like "at 9". Elsewhere a number stays a
+  // word: "tomorrow 3 apples".
+  var bareHour = /^(\d{1,2})$/.exec(first)
+  if (bareHour && prevUsed && state.lastSlot === "date" && lastWord(tokens, i)) {
+    var hourOfDay = parseInt(bareHour[1], 10)
+    if (hourOfDay > 23) return null
+    return { len: 1, slot: "time", value: { hour: afternoonHour(state, hourOfDay), minute: 0 } }
+  }
+
+  // Day parts read as a time only next to a date, after "in the", or as the
+  // last word, so "morning run" stays a title.
+  len = phraseLen(tokens, i, lang.inDayPart)
+  if (len && lang.dayParts[wordAt(tokens, i + len)]) return { len: len + 1, slot: "dayPart", value: lang.dayParts[wordAt(tokens, i + len)] }
+  if (lang.dayParts[first] && prevUsed) return { len: 1, slot: "dayPart", value: lang.dayParts[first] }
+  // "call mom afternoon": the line's last word, today's (as "this afternoon").
+  if (lang.dayParts[first] && lastWord(tokens, i)) return { len: 1, slot: "dayPart", value: lang.dayParts[first], today: true }
   return null
+}
+
+// Whether only tags and a priority follow token i.
+function lastWord(tokens, i) {
+  for (var k = i + 1; k < tokens.length; k++) if (!/^(#\S+|![1-3])$/.test(tokens[k].raw) || tokens[k].protect) return false
+  return true
 }
 
 function matchMeta(tokens, i) {
@@ -513,10 +682,13 @@ var MATCHERS = [matchMeta, matchRecurrence, matchOffset, matchRelativeDay, match
 function applyMatch(state, match) {
   if (match.slot === "tags") {
     if (state.tags.indexOf(match.value) === -1) state.tags.push(match.value)
+    state.lastSlot = "tags"
     return true
   }
   if (!setSlot(state, match.slot, match.value)) return false
   if (match.dayPart && !state.dayPart) state.dayPart = match.dayPart
+  if (match.today) state.today = true
+  state.lastSlot = match.slot
   return true
 }
 
@@ -533,11 +705,16 @@ function splitDescription(input) {
 
 function parse(input, now, opts) {
   var config = options(opts)
+  var lang = languageFor(config.language)
   var nowDate = now instanceof Date ? now : new Date(now === undefined ? Date.now() : now)
   var split = splitDescription(input)
   input = split.line
-  var tokens = tokenize(input)
-  var state = { tags: [], opts: config }
+  // Whole-line shortcuts, for the reschedule box: "2h", "30m", "1d". Only
+  // alone, so "buy 2m cable" keeps its words.
+  var shortcut = wholeLineShortcut(input, nowDate, lang, config)
+  if (shortcut) return shortcut
+  var tokens = tokenize(input, lang)
+  var state = { tags: [], opts: config, lang: lang }
   var matched = []
 
   var i = 0
@@ -546,9 +723,10 @@ function parse(input, now, opts) {
     var hit = tryMatch(tokens, i, state, prevUsed)
     var start = i
     // A preposition in front of a phrase goes with it: "on friday", "by 25 dec".
-    if (!hit && PREPOSITIONS[wordAt(tokens, i)] && tokens[i + 1]) {
-      hit = tryMatch(tokens, i + 1, state, true)
-      if (hit) hit.len += 1
+    var preposition = hit ? 0 : phraseLen(tokens, i, lang.prepositions)
+    if (preposition && tokens[i + preposition]) {
+      hit = tryMatch(tokens, i + preposition, state, true)
+      if (hit) hit.len += preposition
     }
     if (hit) {
       var words = []
@@ -567,9 +745,6 @@ function parse(input, now, opts) {
   // What no phrase claimed. Empty means the line was all date, tags and so on
   // (the edit form's Due box needs exactly that).
   var rest = title
-  // A preposition left dangling at the end belonged to a phrase that did not
-  // parse; keep it, it is the user's text. Only fall back to the whole input
-  // when nothing is left.
   if (title === "") title = String(input || "").trim()
 
   var resolved = resolve(state, nowDate, config)
@@ -584,6 +759,16 @@ function parse(input, now, opts) {
     rest: rest,
     matched: matched
   }
+}
+
+function wholeLineShortcut(input, nowDate, lang, config) {
+  var tokens = tokenize(input, lang)
+  if (tokens.length !== 1 || tokens[0].protect) return null
+  var offset = compactOffset(tokens[0].word)
+  if (!offset) return null
+  var resolved = resolve({ offset: offset, tags: [] }, nowDate, config)
+  return { title: String(input).trim(), dueAt: resolved.dueAt, hasTime: resolved.hasTime, recur: null,
+           tags: [], priority: 0, description: "", rest: "", matched: [String(input).trim()] }
 }
 
 function tryMatch(tokens, i, state, prevUsed) {
@@ -646,6 +831,15 @@ function resolveDate(date, now, config) {
     if (date.unit === "month") return new Date(today.getFullYear(), today.getMonth() + 1, 0)
     return new Date(today.getFullYear(), 11, 31)
   }
+  if (date.kind === "monthDay") {
+    // This month's, or the first month after that has the day (the 31st).
+    for (var ahead = 0; ahead < 13; ahead++) {
+      var monthFirst = new Date(today.getFullYear(), today.getMonth() + ahead, 1)
+      if (date.day > daysInMonth(monthFirst.getFullYear(), monthFirst.getMonth())) continue
+      var candidate = new Date(monthFirst.getFullYear(), monthFirst.getMonth(), date.day)
+      if (candidate >= today) return candidate
+    }
+  }
   if (date.kind === "nextmonth") return new Date(today.getFullYear(), today.getMonth() + 1, 1)
   if (date.kind === "abs") {
     var year = date.year !== null ? date.year : today.getFullYear()
@@ -660,6 +854,8 @@ function resolve(state, now, config) {
   var explicitTime = !!(state.time || state.dayPart)
   var hour = state.time ? state.time.hour : (state.dayPart ? dayPartHour(state.dayPart, config) : config.defaultHour)
   var minute = state.time ? state.time.minute : 0
+
+  if (state.offset && state.offset.later) return { dueAt: laterMoment(state.offset.later, now, config), hasTime: true }
 
   if (state.offset) {
     var offset = state.offset
@@ -680,20 +876,35 @@ function resolve(state, now, config) {
   if (state.date) {
     var day = resolveDate(state.date, now, config)
     var dueDate = atTime(day, hour, minute)
-    // "today" without a time, after the default hour has passed: the next
-    // full hour, rather than a task that is overdue the moment it is saved.
-    if (!explicitTime && dueDate.getTime() <= now.getTime() && startOfDay(dueDate).getTime() === startOfDay(now).getTime())
+    // "today" without a time (or "eod"), after that hour has passed: the
+    // next full hour, rather than a task overdue the moment it is saved.
+    if ((!explicitTime || (state.today && !state.time)) && dueDate.getTime() <= now.getTime() && startOfDay(dueDate).getTime() === startOfDay(now).getTime())
       dueDate = nextFullHour(now)
     return { dueAt: dueDate.getTime(), hasTime: explicitTime }
   }
 
   if (explicitTime) {
     var dueDate = atTime(now, hour, minute)
-    if (dueDate.getTime() <= now.getTime()) dueDate = addDays(dueDate, 1)
+    // "this afternoon" once it has begun: the next full hour, still today.
+    if (dueDate.getTime() <= now.getTime()) dueDate = state.today && !state.time ? nextFullHour(now) : addDays(dueDate, 1)
     return { dueAt: dueDate.getTime(), hasTime: true }
   }
 
   return { dueAt: null, hasTime: false }
+}
+
+// "later": laterHours from now. "later today" stops at midnight. Plain
+// "later" stays within the day, from the morning hour to the evening hour:
+// before the morning it is the morning hour, and with under an hour of the
+// day left it is tomorrow morning.
+function laterMoment(kind, now, config) {
+  var due = now.getTime() + Math.max(1, config.laterHours || 2) * HOUR_MS
+  if (kind === "today") return Math.min(due, atTime(now, 23, 59).getTime())
+  var dayStart = atTime(now, config.morningHour, 0).getTime()
+  var dayEnd = atTime(now, config.eveningHour, 0).getTime()
+  if (dayEnd <= dayStart) return due
+  if (dayEnd - now.getTime() < HOUR_MS) return atTime(addDays(now, 1), config.morningHour, 0).getTime()
+  return Math.min(Math.max(due, dayStart), dayEnd)
 }
 
 // The first moment a recurrence fires at or after now.
@@ -763,11 +974,16 @@ function pad2(value) {
   return (value < 10 ? "0" : "") + value
 }
 
+
+function fill(template, values) {
+  return String(template).replace(/\{(\w+)\}/g, function(all, key) { return values[key] !== undefined ? values[key] : all })
+}
+
 // The edit form's Task box: the title (quoted when it would itself read as
 // a date or a tag) with its tags and priority. No date.
-function titlePhrase(task) {
+function titlePhrase(task, opts) {
   var title = String(task.title || "")
-  var probe = parse(title, new Date(2000, 0, 1))
+  var probe = parse(title, new Date(2000, 0, 1), opts)
   var parts = [probe.matched.length > 0 && title.indexOf("\"") === -1 ? "\"" + title + "\"" : title]
   var tags = task.tags || []
   for (var i = 0; i < tags.length; i++) parts.push("#" + tags[i])
@@ -775,37 +991,40 @@ function titlePhrase(task) {
   return parts.join(" ")
 }
 
-function recurPhrase(recur) {
+function recurPhrase(recur, opts) {
   if (!recur) return ""
-  if (recur.unit === "weekday") return "every weekday"
-  if (recur.unit === "week" && recur.weekday !== undefined) return "every " + WEEKDAY_NAMES[recur.weekday]
-  if (recur.every > 1) return "every " + recur.every + " " + UNIT_WORDS[recur.unit][1]
-  return "every " + UNIT_WORDS[recur.unit][0]
+  var write = languageFor(options(opts).language).source.write
+  if (recur.unit === "weekday") return write.everyWeekday
+  if (recur.unit === "week" && recur.weekday !== undefined) return fill(write.everyNamedDay, { weekday: write.weekdays[recur.weekday] })
+  if (recur.every > 1) return fill(write.everyCount, { count: recur.every, unit: write.unitPlural[recur.unit] })
+  return write.every[recur.unit]
 }
 
-// The edit form's Due box: the date in words that read back to the same
-// moment, "today 15:00", "tomorrow 09:00", "friday 09:00", "27 dec 09:00",
-// "3 jan 2027 09:00",
-// with the repeat after it ("every month"). Empty without a due date.
-function duePhrase(task, now) {
+// The edit form's Due box: the date in words of the chosen language that
+// read back to the same moment, "today 15:00", "tomorrow 09:00", "friday
+// 09:00", "27 dec 09:00", "3 jan 2027 09:00", with the repeat after it
+// ("every month"). Empty without a due date.
+function duePhrase(task, now, opts) {
   if (task.dueAt === null || task.dueAt === undefined) return ""
+  var write = languageFor(options(opts).language).source.write
   var reference = now instanceof Date ? now : new Date(now === undefined ? Date.now() : now)
   var due = new Date(task.dueAt)
   var days = Math.round((startOfDay(due) - startOfDay(reference)) / DAY_MS)
   var day
-  if (days === 0) day = "today"
-  else if (days === 1) day = "tomorrow"
+  if (days === 0) day = write.today
+  else if (days === 1) day = write.tomorrow
   // Within the coming week the weekday reads better, and "friday" means the
   // next Friday, which is this one.
-  else if (days > 1 && days < 7) day = WEEKDAY_NAMES[due.getDay()]
-  else day = due.getDate() + " " + MONTH_ABBR[due.getMonth()] + (due.getFullYear() !== reference.getFullYear() || days < 0 ? " " + due.getFullYear() : "")
+  else if (days > 1 && days < 7) day = write.weekdays[due.getDay()]
+  else day = fill(write.dayMonth, { day: due.getDate(), month: write.months[due.getMonth()] })
+    + (due.getFullYear() !== reference.getFullYear() || days < 0 ? " " + due.getFullYear() : "")
   var parts = [day, pad2(due.getHours()) + ":" + pad2(due.getMinutes())]
   var recur = typeof task.recur === "string" ? recurFromString(task.recur) : task.recur
-  if (recur) parts.push(recurPhrase(recur))
+  if (recur) parts.push(recurPhrase(recur, opts))
   return parts.join(" ")
 }
 
-// A whole task as one line (quick add syntax), for IPC and tests.
+// A whole task as one line (quick add syntax, English), for IPC and tests.
 function phrase(task) {
   var parts = [titlePhrase(task)]
   var recur = typeof task.recur === "string" ? recurFromString(task.recur) : task.recur
@@ -824,6 +1043,7 @@ if (typeof module !== "undefined" && module.exports) {
     parse: parse, nextOccurrence: nextOccurrence, firstOccurrence: firstOccurrence,
     recurToString: recurToString, recurFromString: recurFromString,
     phrase: phrase, titlePhrase: titlePhrase, duePhrase: duePhrase,
-    DEFAULTS: DEFAULTS
+    languages: languages, sample: sample, isNone: isNone,
+    LANGUAGES: LANGUAGES, DEFAULTS: DEFAULTS
   }
 }

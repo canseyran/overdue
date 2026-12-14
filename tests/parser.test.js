@@ -320,3 +320,85 @@ test("week settings: first day of the week and end of week", () => {
   assert.equal(P.parse("x end of week", NOW, { endOfWeek: "last" }).dueAt, at(2026, 11, 29), "Sunday")
   assert.equal(P.parse("x eow", NOW, { endOfWeek: "last", weekStart: "sunday" }).dueAt, at(2026, 11, 28), "Saturday")
 })
+
+// Wednesday 25 November 2026, 10:00 (NOW) unless a test says otherwise.
+test("compact offsets: in 1w, in 2wk, +2h, and alone on a line", () => {
+  assert.equal(parse("x in 1w").dueAt, at(2026, 12, 2))
+  assert.equal(parse("x in 2wk").dueAt, at(2026, 12, 9))
+  assert.equal(parse("call bank +2h").dueAt, NOW.getTime() + 2 * 3600000)
+  assert.equal(parse("call bank +2h").title, "call bank")
+  assert.equal(parse("x +1d").dueAt, at(2026, 11, 26))
+  assert.equal(parse("2h").dueAt, NOW.getTime() + 2 * 3600000)
+  assert.equal(parse("30m").dueAt, NOW.getTime() + 30 * 60000)
+  assert.equal(parse("1w").dueAt, at(2026, 12, 2))
+  // Inside a title a bare "2m" is a word.
+  assert.equal(parse("buy 2m cable").dueAt, null)
+  assert.equal(parse("buy 2m cable").title, "buy 2m cable")
+})
+
+test("at 5:30 reads like at 5 (the afternoon), unless turned off", () => {
+  assert.equal(parse("x at 5:30").dueAt, at(2026, 11, 25, 17, 30))
+  assert.equal(parse("x at 9:30").dueAt, at(2026, 11, 26, 9, 30))
+  assert.equal(parse("x 5:30").dueAt, at(2026, 11, 26, 5, 30))
+  assert.equal(P.parse("x at 5:30", NOW, { bareHoursPm: false }).dueAt, at(2026, 11, 26, 5, 30))
+})
+
+test("this afternoon stays today once it has begun", () => {
+  const afternoon = new Date(2026, 10, 25, 15, 20)
+  assert.equal(parse("x this afternoon", afternoon).dueAt, at(2026, 11, 25, 16))
+  assert.equal(parse("x this evening", afternoon).dueAt, at(2026, 11, 25, 18))
+  // "in the morning" still means the next one.
+  assert.equal(parse("x in the morning", afternoon).dueAt, at(2026, 11, 26, 9))
+})
+
+test("short weekday names next to a time, and a bare hour after a date", () => {
+  assert.equal(parse("x fri 3pm").dueAt, at(2026, 11, 27, 15))
+  assert.equal(parse("x 3pm fri").dueAt, at(2026, 11, 27, 15))
+  assert.equal(parse("x mon 9am").dueAt, at(2026, 11, 30, 9))
+  assert.equal(parse("x mon 9am").title, "x")
+  assert.equal(parse("x tmrw 9").dueAt, at(2026, 11, 26, 9))
+  assert.equal(parse("x tomorrow 5").dueAt, at(2026, 11, 26, 17))
+  assert.equal(parse("x friday 10 #work").dueAt, at(2026, 11, 27, 10))
+  // Not the last word: a number in the title.
+  assert.equal(parse("buy tomorrow 3 apples").title, "buy 3 apples")
+  assert.equal(parse("buy tomorrow 3 apples").dueAt, at(2026, 11, 26))
+  // A short name alone is still a word.
+  assert.equal(parse("wed dress").dueAt, null)
+})
+
+test("the 20th: this month's, or the next month that has it", () => {
+  assert.equal(parse("x the 28th").dueAt, at(2026, 11, 28))
+  assert.equal(parse("x on the 2nd").dueAt, at(2026, 12, 2))
+  assert.equal(parse("x the 31st").dueAt, at(2026, 12, 31))
+  assert.equal(parse("x the 25th").dueAt, at(2026, 11, 25, 11))
+  assert.equal(parse("x the 25th of december").title, "x")
+  assert.equal(parse("x the 25th of december").dueAt, at(2026, 12, 25))
+  assert.equal(parse("20th anniversary party").dueAt, null)
+})
+
+test("eod, end of day, later today, later", () => {
+  assert.equal(parse("x eod").dueAt, at(2026, 11, 25, 18))
+  assert.equal(parse("x end of day").dueAt, at(2026, 11, 25, 18))
+  assert.equal(parse("x eod").title, "x")
+  assert.equal(parse("x eod", new Date(2026, 10, 25, 19, 10)).dueAt, at(2026, 11, 25, 20))
+  assert.equal(parse("x later today").dueAt, at(2026, 11, 25, 12))
+  assert.equal(parse("x later today", new Date(2026, 10, 25, 23, 0)).dueAt, at(2026, 11, 25, 23, 59))
+})
+
+test("later: a few hours from now, within the day, as the last word", () => {
+  assert.equal(parse("call colleague later").dueAt, at(2026, 11, 25, 12))
+  assert.equal(parse("call colleague later").title, "call colleague")
+  assert.equal(parse("call colleague later #work").dueAt, at(2026, 11, 25, 12))
+  assert.equal(parse("later").dueAt, at(2026, 11, 25, 12))
+  assert.equal(P.parse("x later", NOW, { laterHours: 4 }).dueAt, at(2026, 11, 25, 14))
+  // Not the last word: words.
+  assert.equal(parse("talk later about it").dueAt, null)
+  assert.equal(parse("read \"later\"").dueAt, null)
+  // Never past the evening hour; with under an hour left, tomorrow morning.
+  assert.equal(parse("x later", new Date(2026, 10, 25, 16, 30)).dueAt, at(2026, 11, 25, 18))
+  assert.equal(parse("x later", new Date(2026, 10, 25, 17, 30)).dueAt, at(2026, 11, 26, 9))
+  assert.equal(parse("x later", new Date(2026, 10, 25, 22, 0)).dueAt, at(2026, 11, 26, 9))
+  // Before the morning hour: the morning hour.
+  assert.equal(parse("x later", new Date(2026, 10, 25, 5, 0)).dueAt, at(2026, 11, 25, 9))
+  assert.equal(P.parse("x later", new Date(2026, 10, 25, 16, 30), { eveningHour: 20 }).dueAt, at(2026, 11, 25, 18, 30))
+})

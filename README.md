@@ -61,8 +61,9 @@ priority and description.
 
 ### Reminders that keep coming back
 
-When a task falls due you get a notification with **Complete** and **Snooze**
-buttons. Ignore it and it comes back every 10 minutes (configurable), replacing
+When a task falls due you get a notification with **Complete**, **Snooze** and
+**Reschedule** buttons. Reschedule opens a one-line box that asks only for the
+new date: type `tomorrow 9am` and press Enter. Ignore it and it comes back every 10 minutes (configurable), replacing
 the previous card so they never pile up. Snooze pauses every reminder at once,
 and do-not-disturb and quiet hours are respected.
 
@@ -81,6 +82,14 @@ Left-click the bar icon for the task panel: **Tasks**, **Completed** and
 **Archived** tabs, tasks grouped into Today, Upcoming and No due date, and the
 selected task's actions right under it. Every action has a key, and every
 button's tooltip tells you which.
+
+### Dates in English or German
+
+Write dates the way you'd say them, in English (the default) or German:
+`pay rent friday 9am` or `Miete zahlen freitag 9 uhr`. Switch the **Date
+language** in settings. Every language is one small file of words, so adding
+yours is easy, and [pull requests for new languages](#adding-a-language) are
+very welcome.
 
 ### All the details
 
@@ -166,13 +175,18 @@ tagged `family`, priority 1.
 
 | You write | Meaning |
 |---|---|
-| `today`, `tonight`, `tomorrow`, `day after tomorrow` | Relative days |
-| `monday`, `on fri`, `next friday`, `this weekend`, `next week`, `next month`, `next year` | Weekdays and periods (`next friday` is the Friday of next week) |
+| `today`, `tonight`, `tomorrow` / `tmrw`, `day after tomorrow` | Relative days |
+| `eod`, `end of day` | Today at the evening hour |
+| `call colleague later`, `later today` | In 2 hours (a setting). `later` stays within your day: never after the evening hour, and the next morning once less than an hour is left. `later today` only stops at midnight |
+| `monday`, `on fri`, `fri 3pm`, `next friday`, `this weekend`, `next week`, `next month`, `next year` | Weekdays and periods (`next friday` is the Friday of next week) |
 | `next march`, `in march` | The 1st of that month, the next time it comes round |
 | `end of week` / `eow`, `end of month` / `eom`, `end of year` / `eoy` | Friday, the last day of the month, 31 December |
-| `in 20m`, `in 2 hours`, `in half an hour`, `in 3 days` | Offsets |
-| `3pm`, `15:00`, `3:30 pm`, `at 9`, `noon`, `midnight`, `at lunch` | Times (`at 1` to `at 6` mean the afternoon) |
-| `tomorrow morning`, `this afternoon`, `friday evening` | Parts of the day (hours are configurable) |
+| `in 20m`, `in 2 hours`, `in half an hour`, `in 3 days`, `in 1w`, `+2h`, `+1d` | Offsets |
+| `2h`, `30m`, `1d`, `1w` | Offsets on their own, as the whole line (handy in the reschedule box) |
+| `3pm`, `15:00`, `3:30 pm`, `at 9`, `at 5:30`, `tomorrow 9`, `noon`, `midnight`, `at lunch` | Times (`at 1` to `at 6:59` mean the afternoon; a bare hour only right after a day, at the end) |
+| `tomorrow morning`, `this afternoon`, `call mom afternoon`, `friday evening` | Parts of the day (hours are configurable). As the last word they mean today's; `after noon` and slips like `aftrenoon` work too |
+| `after work`, `this week`, `later this week` | Today at the evening hour; the end of the week |
+| `the 20th`, `on the 20th` | That day of this month, or the next month that has it |
 | `25 dec`, `dec 25`, `25th of december`, `2026-12-25`, `25.12.`, `25.12.2027` | Dates (a past date without a year means next year) |
 | `every day`, `every monday 9am`, `every 2 weeks`, `every other week`, `weekdays`, `monthly` | Repeats |
 | `#tag`, `!1` `!2` `!3` | Tags and priority (`!1` is highest) |
@@ -181,7 +195,53 @@ tagged `family`, priority 1.
 
 A date without a time gets the default hour (09:00); if that has already passed
 for `today`, it gets the next full hour. A time on its own that has already
-passed today means tomorrow.
+passed today means tomorrow, except `this afternoon` / `this evening`, which stay
+today (the next full hour once that part of the day has begun).
+
+### Auf Deutsch
+
+With **Date language** set to Deutsch, dates are read in German. The interface
+stays in English. Umlauts are optional: `nächsten`, `naechsten` and `nachsten`
+all work.
+
+| Du schreibst | Bedeutung |
+|---|---|
+| `heute`, `morgen`, `übermorgen` | Relative Tage (`heute` ohne Uhrzeit: die nächste volle Stunde) |
+| `heute abend`, `heute nacht`, `morgen früh`, `freitag morgen`, `am nachmittag`, `nachmittags` | Tageszeiten (Stunden einstellbar). Als letztes Wort: heute; `nach mittag`, `heut` und Tippfehler wie `nachmitag` gehen auch |
+| `nach feierabend`, `nach der arbeit`, `diese woche`, `im laufe der woche` | Heute zur Abendstunde; Ende der Woche |
+| `feierabend`, `bis feierabend` | Heute zur Abendstunde |
+| `kollegen anrufen später`, `nachher`, `heute später` | In 2 Stunden, innerhalb des Tages (wie `later`) |
+| `freitag`, `am fr`, `fr 15 uhr`, `nächsten freitag`, `diesen freitag` | Wochentage (`nächsten freitag` ist der Freitag nächster Woche) |
+| `nächste woche`, `nächsten monat`, `nächstes jahr`, `am wochenende`, `im märz` | Zeiträume |
+| `ende der woche`, `ende des monats` / `monatsende`, `jahresende` | Ende eines Zeitraums |
+| `in 20 minuten`, `in zwei stunden`, `in einer halben stunde`, `in 3 tagen`, `in 2h`, `+1d` | Abstände |
+| `15 uhr`, `um 9`, `um 17:30 uhr`, `17.30 uhr`, `mittags`, `mitternacht` | Uhrzeiten (`um 1` bis `um 6` heißt nachmittags) |
+| `am 20.`, `bis zum 20.`, `25. dezember`, `am 25. dez`, `25.12.`, `2026-12-25` | Daten |
+| `täglich`, `werktags`, `montags`, `jeden montag`, `jede woche`, `alle 2 wochen`, `jeden zweiten tag`, `jeden morgen` | Wiederholungen |
+| `keins` (im Verschieben-Feld) | Datum entfernen |
+
+### Adding a language
+
+Every word the date parser understands lives in one file per language under
+[`languages/`](languages); the parser itself knows no words. To add one:
+
+1. Copy `languages/en.js` to `languages/<code>.js` (`fr.js`, `es.js`, …) and
+   translate the word lists. Each entry is explained in the file; leave a list
+   empty if your language has no such phrase. `languages/de.js` shows how a
+   language with different word order, a clock word (`15 Uhr`) and spelling
+   variants (`fold`) is written.
+2. Fill in `write` (how the edit form writes a date back), `samples` (the
+   placeholders) and at least ten `examples` with their expected results.
+3. Register it: one `.import` line and one entry in `LANGUAGES` at the top of
+   `Parser.js`, the code in the `language` options in `Model.js` and
+   `manifest.json`, a `ChoiceRow` entry in `SettingsView.qml`, and its name
+   as `option.<code>` in `i18n/en.json`.
+4. Run `node --test tests/*.test.js`. `tests/languages.test.js` checks every
+   language the same way: its examples, that every date the edit form writes
+   reads back to the same moment, and that no entry is missing.
+
+Pull requests are welcome, and a native speaker's eye on an existing language is
+just as helpful.
 
 ## Using the panel
 
@@ -231,6 +291,11 @@ the Description box.
 
 - When a task falls due, a reminder goes out and repeats every *N* minutes until
   you complete or reschedule the task.
+- **Act on a reminder from the keyboard** with Omarchy's own notification key:
+  <kbd>Super</kbd> <kbd>,</kbd> selects the newest card, then <kbd>1</kbd>
+  completes, <kbd>2</kbd> snoozes and <kbd>3</kbd> reschedules. With several cards
+  showing, <kbd>j</kbd> / <kbd>k</kbd> pick one first. Other reminders that
+  were showing come back once the reschedule box closes.
 - **Snooze is app-wide.** The snooze button on a reminder, or <kbd>s</kbd> in the
   panel, pauses every reminder and the daily review, and closes open cards. The
   bar icon shows a crossed-out clipboard until it ends.
@@ -271,6 +336,8 @@ appear in the bar's widget settings, and both stay in sync.
 | Hour for dates without a time | 9 |
 | "morning" / "afternoon" / "evening" / "tonight" hours | 9 / 14 / 18 / 21 |
 | "at 1" to "at 6" mean afternoon | on |
+| Date language | English (or Deutsch) |
+| Hours for "later" | 2 |
 | First day of the week (for "next week", "next friday") | Monday |
 | End of week (for "end of week", "eow") | Friday |
 | Show count on the bar icon | on |
@@ -310,6 +377,7 @@ omarchy-shell canseyran.overdue restore 12                          # from Compl
 omarchy-shell canseyran.overdue archive 12
 omarchy-shell canseyran.overdue edit 12 "pay rent saturday 10am"
 omarchy-shell canseyran.overdue reschedule 12 "in 2h"               # or "none"
+omarchy-shell canseyran.overdue openReschedule 12                   # the reschedule box for task 12
 omarchy-shell canseyran.overdue describe 12 "ask about the fee"     # "" removes it
 omarchy-shell canseyran.overdue remove 12
 omarchy-shell canseyran.overdue parse "standup every weekday 9:30"  # dry run
@@ -354,8 +422,10 @@ empty.
 The service is kept loaded and isn't hot-reloaded. Run `omarchy restart shell`.
 
 **Which languages are supported?**
-English, both for date phrases and for the interface. Interface strings live in
-`i18n/en.json`, so another language is one more catalog file next to it.
+Dates can be written in English or German (the **Date language** setting), and
+[adding a language](#adding-a-language) is one file of words. The interface is
+in English; its strings live in `i18n/en.json`, so another interface language
+is one more catalog file next to it.
 
 **Which Omarchy versions does it support?**
 It's tested on Omarchy 4.5 (plugin `schemaVersion: 1`). The plugin API may
@@ -371,7 +441,8 @@ omarchy plugin validate .
 
 | File | Role |
 |---|---|
-| `Parser.js` | Natural-language date parser (pure JavaScript, unit-tested) |
+| `Parser.js` | Natural-language date parser (pure JavaScript, unit-tested); knows no words itself |
+| `languages/*.js` | The words of each date language (`en.js`, `de.js`) |
 | `Model.js` | Settings, task sections, reminder planning, quiet hours, notification text safety (pure JavaScript, unit-tested) |
 | `Store.js` | SQLite storage and migrations |
 | `Service.qml` | Owns the tasks, the reminder scheduler and the IPC commands |

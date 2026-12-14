@@ -72,6 +72,7 @@ Column {
   ToggleRow { key: "hideTitles" }
 
   Section { text: root.t("settings.dates") }
+  ChoiceRow { key: "language"; choices: ["en", "de"] }
   NumberRow { key: "defaultHour"; from: 0; to: 23 }
   NumberRow { key: "morningHour"; from: 0; to: 23 }
   NumberRow { key: "afternoonHour"; from: 0; to: 23 }
@@ -80,6 +81,7 @@ Column {
   ToggleRow { key: "bareHoursPm" }
   ChoiceRow { key: "weekStart"; choices: ["monday", "sunday"] }
   ChoiceRow { key: "endOfWeek"; choices: ["friday", "last"] }
+  NumberRow { key: "laterHours"; from: 1; to: 12 }
 
   Section { text: root.t("settings.lists") }
   ToggleRow { key: "groupTasks" }

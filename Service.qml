@@ -172,6 +172,16 @@ Item {
     return Parser.parse(text, new Date(), parserOptions())
   }
 
+  // Sample input in the date language, for placeholders and hints.
+  function sample(key) {
+    return Parser.sample(key, parserOptions())
+  }
+
+  // "none", or the date language's word for it: remove the date.
+  function isNone(text) {
+    return Parser.isNone(text, parserOptions())
+  }
+
   // ---------------------------------------------------------------- scheduler
 
   // Fire whatever is due, then arm the timer for the next moment.
@@ -316,7 +326,12 @@ Item {
     pushAction(args, root.strings.t("action.done"), "done", task.id)
     // Snooze is app-wide: this button holds every reminder, not just this one.
     var snoozeMin = root.settings.snoozeMin
-    pushAction(args, root.strings.t("action.snooze").arg(Model.shortDuration(snoozeMin)), "snooze", snoozeMin)
+    // Short labels: Omarchy gives each of the three buttons a third of the
+    // card, with room for its number in keyboard mode.
+    pushAction(args, root.strings.t("action.snooze").arg(Model.compactDuration(snoozeMin)), "snooze", snoozeMin)
+    // Last, so Complete and Snooze keep their numbers in Omarchy's keyboard
+    // mode (Super+, then 1, 2, 3).
+    pushAction(args, root.strings.t("action.reschedule"), "openReschedule", task.id)
     runNotify(args, function(id) { root.setNotificationId(task.id, id) })
   }
 
@@ -520,13 +535,14 @@ Item {
     return updateTask(task, { description: String(text || "").trim() }, "describe")
   }
 
-  // Only the date: "tomorrow 9am", "in 2h", or "none" to clear it.
+  // Only the date: "tomorrow 9am", "in 2h", or "none" (or the date
+  // language's word for it) to clear it.
   function reschedule(id, text) {
     var task = taskFor(id)
     if (!task) return false
     var input = String(text || "").trim()
     var due = null
-    if (input && input.toLowerCase() !== "none") {
+    if (input && !isNone(input)) {
       due = parse(input).dueAt
       if (due === null) return false
     }
@@ -646,6 +662,52 @@ Item {
     var host = panelHost()
     if (host && !host.opened) host.open()
     return !!host
+  }
+
+  // The reminder's Reschedule button: the quick-add line, asking only for
+  // the task's new date (QuickAdd.qml's reschedule mode).
+  function showReschedule(id) {
+    var task = taskFor(id)
+    if (!task || !root.shell || typeof root.shell.summon !== "function") return false
+    holdCards(task.id)
+    return root.shell.summon(root.pluginId, JSON.stringify({ reschedule: task.id }))
+  }
+
+  // Omarchy closes a reminder card after a few seconds unless the pointer or
+  // its keyboard mode holds it, so cards that fired together with the one
+  // acted on would run out while the reschedule line has the keyboard. Note
+  // them (with the nag that sent each card), and show them again after.
+  readonly property int cardLifeMs: 30000
+  property var heldCards: ({})
+
+  function holdCards(exceptId) {
+    var at = Date.now()
+    // Kept from an earlier Reschedule while the line was still open.
+    var held = {}
+    for (var key in root.heldCards) if (key !== String(exceptId)) held[key] = root.heldCards[key]
+    root.tasks.forEach(function(task) {
+      if (task.id === exceptId || task.doneAt || task.archivedAt || !task.lastNagAt) return
+      if (at - task.lastNagAt < root.cardLifeMs) held[String(task.id)] = task.lastNagAt
+    })
+    root.heldCards = held
+  }
+
+  // Called when the reschedule line closes. A task done, rescheduled or deleted
+  // in the meantime has a different lastNagAt or is gone, and is skipped; so
+  // is everything while reminders are snoozed.
+  function releaseCards() {
+    var held = root.heldCards
+    root.heldCards = ({})
+    if (root.snoozed) return
+    var at = Date.now()
+    var shown = 0
+    for (var id in held) {
+      var task = taskFor(id)
+      if (!task || task.doneAt || task.archivedAt || task.lastNagAt !== held[id]) continue
+      nag(task, at)
+      shown++
+    }
+    if (shown > 0) reload()
   }
 
   function quickAdd() {
@@ -770,10 +832,14 @@ Item {
       if (String(text || "").trim() === "") return "error: nothing to save"
       return root.ipcReply(id, root.edit(id, text))
     }
+    function openReschedule(id: string): string {
+      if (!root.taskFor(id)) return "error: no task " + id
+      return root.showReschedule(id) ? "ok" : "error: quick add unavailable"
+    }
     function describe(id: string, text: string): string { return root.ipcReply(id, root.describe(id, text)) }
     function reschedule(id: string, when: string): string {
       var input = String(when || "").trim()
-      if (input !== "" && input.toLowerCase() !== "none" && root.parse(input).dueAt === null) return "not understood"
+      if (input !== "" && !root.isNone(input) && root.parse(input).dueAt === null) return "not understood"
       return root.ipcReply(id, root.reschedule(id, when))
     }
 

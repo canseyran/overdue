@@ -39,7 +39,9 @@ var SETTINGS = {
   reviewTime: { type: "clock", value: "09:00" },
   quietHours: { type: "range", value: "" },
 
-  // Dates: hours the parser gives "tomorrow" (no time) and the day parts.
+  // Dates: the language dates are written in (languages/*.js, Parser.LANGUAGES),
+  // then the hours the parser gives "tomorrow" (no time) and the day parts.
+  language: { type: "enum", options: ["en", "de"], value: "en" },
   defaultHour: { type: "int", min: 0, max: 23, value: 9 },
   morningHour: { type: "int", min: 0, max: 23, value: 9 },
   afternoonHour: { type: "int", min: 0, max: 23, value: 14 },
@@ -50,6 +52,8 @@ var SETTINGS = {
   weekStart: { type: "enum", options: ["monday", "sunday"], value: "monday" },
   // "friday", or "last" (the week's last day).
   endOfWeek: { type: "enum", options: ["friday", "last"], value: "friday" },
+  // "call anna later": this many hours from now, within the day.
+  laterHours: { type: "int", min: 1, max: 12, value: 2 },
 
   // Lists: Today / Upcoming / No due date groups, or one list by due date.
   groupTasks: { type: "bool", value: true },
@@ -69,8 +73,8 @@ var SETTING_DEFAULTS = (function() {
 })()
 
 // The settings the date parser reads (see Parser.DEFAULTS).
-var PARSER_KEYS = ["defaultHour", "morningHour", "afternoonHour", "eveningHour", "nightHour",
-  "bareHoursPm", "weekStart", "endOfWeek"]
+var PARSER_KEYS = ["language", "defaultHour", "morningHour", "afternoonHour", "eveningHour", "nightHour",
+  "bareHoursPm", "weekStart", "endOfWeek", "laterHours"]
 
 function isSetting(key) {
   return Object.prototype.hasOwnProperty.call(SETTINGS, key)
@@ -245,6 +249,14 @@ function shortDuration(minutes) {
   var hours = Math.floor(minutes / 60), rest = minutes % 60
   if (hours === 0) return rest + " min"
   return rest === 0 ? hours + " h" : hours + " h " + rest + " min"
+}
+
+// "30m", "1h", "1h 30m": for a reminder card's button, where three buttons
+// share one row and a longer label is cut off.
+function compactDuration(minutes) {
+  var hours = Math.floor(minutes / 60), rest = minutes % 60
+  if (hours === 0) return rest + "m"
+  return rest === 0 ? hours + "h" : hours + "h " + rest + "m"
 }
 
 // The first few repeat times for a task due at `startMinutes` (minutes after
@@ -488,7 +500,7 @@ if (typeof module !== "undefined" && module.exports) {
     isSetting: isSetting, settingsWith: settingsWith, parserOptions: parserOptions,
     nextMidnight: nextMidnight, isOverdue: isOverdue, isDueToday: isDueToday,
     sections: sections, taskGroups: taskGroups, ordered: ordered, filterTasks: filterTasks, summary: summary,
-    parseClock: parseClock, formatClock: formatClock, shortDuration: shortDuration, repeatExample: repeatExample,
+    parseClock: parseClock, formatClock: formatClock, shortDuration: shortDuration, compactDuration: compactDuration, repeatExample: repeatExample,
     reviewState: reviewState, reviewSummary: reviewSummary,
     parseQuietHours: parseQuietHours, inQuietHours: inQuietHours, quietEndAfter: quietEndAfter,
     nagState: nagState, plan: plan, safeText: safeText,
